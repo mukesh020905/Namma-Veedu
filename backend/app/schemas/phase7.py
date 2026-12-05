@@ -16,3 +16,17 @@ class AiActionPreview(BaseModel):
     preview_summary: str
     requires_confirmation: bool
     status: str
+
+
+class AiActionPreviewRequest(BaseModel):
+    tool_name: str = Field(min_length=2, max_length=64)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    conversation_id: str | None = None
+
+
+class AiActionDecisionRequest(BaseModel):
+    action_id: str = Field(min_length=1, max_length=120)
+
+
+class ReceiptParseRequest(BaseModel):
+    ocr_text: str = Field(min_length=3, max_length=6000)

@@ -23,18 +23,15 @@ class Settings(BaseSettings):
     google_drive_root_folder_id: str = ""
     drive_max_file_size_bytes: int = 10 * 1024 * 1024  # 10 MB
 
-    # Hugging Face AI
+    # Veedu AI (Google Gemini API Free Tier — Backend Only)
     ai_enabled: bool = True
-    ai_provider: str = "huggingface"
-    hf_token: str = ""
-    hf_llm_model: str = "Qwen/Qwen2.5-7B-Instruct"
-    hf_llm_provider: str = "auto"
-    hf_speech_model: str = "openai/whisper-large-v3-turbo"
-    hf_speech_provider: str = "auto"
-    hf_vision_model: str = "Qwen/Qwen2.5-VL-7B-Instruct"
-    hf_vision_provider: str = "auto"
-    ai_request_timeout: int = 120
-    ai_max_output_tokens: int = 1024
+    ai_provider: str = "gemini"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.1-flash-lite"
+    ai_timeout_seconds: int = 60
+    ai_max_output_tokens: int = 512
+    ai_max_retries: int = 2
+    ai_allow_paid_fallback: bool = False
     ai_daily_request_limit: int = 50
 
     # WhatsApp Cloud API & Telegram Bot API

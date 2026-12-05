@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, Header, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, Response, UploadFile
 
 from app.core.security import AuthenticatedUser, get_current_user
 from app.integrations.google_drive import GoogleDriveService
@@ -12,8 +12,10 @@ from app.schemas.phase2 import (
     InvitationCreateRequest,
     JoinHouseholdRequest,
     MemberRoleUpdateRequest,
+    TransferOwnershipRequest,
     UserProfileUpdate,
 )
+from app.services.backup_service import BackupService
 from app.services.household_service import HouseholdService
 
 router = APIRouter(prefix="/api/v1")
@@ -25,6 +27,10 @@ def get_household_service() -> HouseholdService:
 
 def get_drive_service() -> GoogleDriveService:
     raise RuntimeError("GoogleDriveService dependency not wired.")
+
+
+def get_backup_service() -> BackupService:
+    raise RuntimeError("BackupService dependency not wired.")
 
 
 @router.post("/auth/session")
@@ -157,11 +163,65 @@ def remove_member(
     x_household_id: str = Header(...),
     user: AuthenticatedUser = Depends(get_current_user),
     svc: HouseholdService = Depends(get_household_service),
+    drive: GoogleDriveService = Depends(get_drive_service),
 ):
-    return {"success": True, "data": svc.remove_member(x_household_id, user.uid, target_uid)}
+    res = svc.remove_member(x_household_id, user.uid, target_uid)
+    drive.revoke_member_access(x_household_id, target_uid)
+    return {"success": True, "data": res}
+
+
+@router.post("/households/{household_id}/leave")
+def leave_household(
+    household_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+    svc: HouseholdService = Depends(get_household_service),
+    drive: GoogleDriveService = Depends(get_drive_service),
+):
+    res = svc.leave_household(household_id, user.uid)
+    drive.revoke_member_access(household_id, user.uid)
+    return {"success": True, "data": res}
+
+
+@router.post("/households/{household_id}/transfer-ownership")
+def transfer_household_ownership(
+    household_id: str,
+    body: TransferOwnershipRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+    svc: HouseholdService = Depends(get_household_service),
+):
+    return {"success": True, "data": svc.transfer_ownership(household_id, user.uid, body.new_owner_uid)}
 
 
 # Google Drive API v3 Endpoints
+@router.get("/drive/status")
+def get_drive_status(
+    user: AuthenticatedUser = Depends(get_current_user),
+    drive: GoogleDriveService = Depends(get_drive_service),
+):
+    return {"success": True, "data": drive.get_drive_status(user.uid)}
+
+
+@router.post("/drive/folders/ensure")
+def ensure_drive_folders(
+    x_household_id: str = Header(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+    house_svc: HouseholdService = Depends(get_household_service),
+    drive: GoogleDriveService = Depends(get_drive_service),
+):
+    house_svc.require_active_member(x_household_id, user.uid)
+    return {"success": True, "data": drive.ensure_household_folder_tree(user.uid, x_household_id)}
+
+
+@router.get("/drive/files")
+def list_drive_files(
+    x_household_id: str = Header(...),
+    subfolder: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+    house_svc: HouseholdService = Depends(get_household_service),
+    drive: GoogleDriveService = Depends(get_drive_service),
+):
+    house_svc.require_active_member(x_household_id, user.uid)
+    return {"success": True, "data": drive.list_household_files(x_household_id, subfolder=subfolder)}
 @router.get("/drive/oauth/url")
 def get_drive_oauth_url(
     user: AuthenticatedUser = Depends(get_current_user),
@@ -236,3 +296,44 @@ def drive_download_file(
         media_type=meta["mime_type"],
         headers={"Content-Disposition": f'attachment; filename="{meta["filename"]}"'},
     )
+
+
+# Application-Level Backup & Restore Endpoints
+@router.post("/backups/export")
+def export_backup(
+    x_household_id: str = Header(...),
+    upload_to_drive: bool = Body(default=True, embed=True),
+    user: AuthenticatedUser = Depends(get_current_user),
+    backup: BackupService = Depends(get_backup_service),
+):
+    return {"success": True, "data": backup.export_backup(x_household_id, user.uid, upload_to_drive=upload_to_drive)}
+
+
+@router.get("/backups")
+def list_backups(
+    x_household_id: str = Header(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+    backup: BackupService = Depends(get_backup_service),
+):
+    return {"success": True, "data": backup.list_backups(x_household_id, user.uid)}
+
+
+@router.post("/backups/{backup_id}/restore-preview")
+def restore_preview(
+    backup_id: str,
+    x_household_id: str = Header(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+    backup: BackupService = Depends(get_backup_service),
+):
+    return {"success": True, "data": backup.restore_preview(x_household_id, user.uid, backup_id)}
+
+
+@router.post("/backups/{backup_id}/restore-confirm")
+def restore_confirm(
+    backup_id: str,
+    x_household_id: str = Header(...),
+    confirm: bool = Body(default=False, embed=True),
+    user: AuthenticatedUser = Depends(get_current_user),
+    backup: BackupService = Depends(get_backup_service),
+):
+    return {"success": True, "data": backup.restore_confirm(x_household_id, user.uid, backup_id, confirm=confirm)}

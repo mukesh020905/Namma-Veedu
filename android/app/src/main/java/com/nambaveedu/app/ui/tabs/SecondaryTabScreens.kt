@@ -1,13 +1,17 @@
 package com.nambaveedu.app.ui.tabs
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nambaveedu.app.data.model.DashboardUiState
@@ -15,6 +19,7 @@ import com.nambaveedu.app.data.model.formatRupeesFromPaise
 import com.nambaveedu.app.ui.components.DemoDataBanner
 import com.nambaveedu.app.ui.components.NambaCard
 import com.nambaveedu.app.ui.components.StatusPill
+import com.nambaveedu.app.ui.household.HouseholdManagementUiState
 import com.nambaveedu.app.ui.settings.AppSettingsUiState
 import com.nambaveedu.app.ui.theme.NambaTheme
 
@@ -177,12 +182,23 @@ fun SquadTabScreen(state: DashboardUiState) {
 fun MeTabScreen(
     settings: AppSettingsUiState,
     userEmail: String,
+    householdState: HouseholdManagementUiState = HouseholdManagementUiState(),
+    onConnectDrive: () -> Unit = {},
+    onDisconnectDrive: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onPreviewRestore: (String) -> Unit = {},
+    onConfirmRestore: (String) -> Unit = {},
     onToggleTheme: () -> Unit,
     onTogglePlayfulCopy: () -> Unit,
     onSelectLanguage: (String) -> Unit,
     onLogout: () -> Unit
 ) {
     val colors = NambaTheme.colors
+    val context = LocalContext.current
+    LaunchedEffect(householdState.pendingDriveOAuthUrl) {
+        val url = householdState.pendingDriveOAuthUrl ?: return@LaunchedEffect
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -254,10 +270,42 @@ fun MeTabScreen(
                 Text("Google Drive Backup & Receipts", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "Optional OAuth 2.0 (drive.file scope) stores receipts, reports & backups privately in NAMBA_VEEDU/.",
+                    if (householdState.driveLinked) "Connected (drive.file scope)" else "Optional OAuth 2.0 (drive.file scope) — Not connected",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary
+                    color = if (householdState.driveLinked) colors.success else colors.textSecondary
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (householdState.driveLinked) {
+                        OutlinedButton(onClick = onDisconnectDrive) { Text("Disconnect Drive") }
+                    } else {
+                        Button(onClick = onConnectDrive) { Text("Connect Drive") }
+                    }
+                    OutlinedButton(onClick = onExportBackup) { Text("Export Backup") }
+                }
+                if (householdState.backups.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Backups (${householdState.backups.size})", style = MaterialTheme.typography.labelLarge, color = colors.accentPrimary)
+                    householdState.backups.take(3).forEach { b ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${b.createdAt} (${b.expenseCount} exp)", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            TextButton(onClick = { onPreviewRestore(b.id) }) { Text("Restore") }
+                        }
+                    }
+                }
+                householdState.restorePreview?.let { prev ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "Preview: +${prev.expensesToRestore} expenses, +${prev.groceriesToRestore} groceries (${prev.skippedDuplicates} duplicates skipped)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accentSecondary
+                    )
+                    Button(onClick = { onConfirmRestore(prev.backupId) }) { Text("Confirm Restore") }
+                }
             }
         }
         item {

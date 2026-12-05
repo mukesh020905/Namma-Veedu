@@ -262,6 +262,7 @@ class HouseholdService:
             if not member:
                 raise not_found("MEMBER_NOT_FOUND", "Member request not found.")
             household = tx.get_doc(f"households/{household_id}") or {}
+            target_user = tx.get_doc(f"users/{target_uid}") or {}
             member_uids = list(household.get("member_uids", []))
             if target_uid not in member_uids:
                 member_uids.append(target_uid)
@@ -270,7 +271,6 @@ class HouseholdService:
             tx.set_doc(f"households/{household_id}/household_members/{target_uid}", updated_member)
             tx.set_doc(f"households/{household_id}", {"member_uids": member_uids, "updated_at": now}, merge=True)
 
-            target_user = tx.get_doc(f"users/{target_uid}") or {}
             hids = list(target_user.get("household_ids", []))
             if household_id not in hids:
                 hids.append(household_id)
@@ -320,6 +320,7 @@ class HouseholdService:
             if not member:
                 raise not_found("MEMBER_NOT_FOUND", "Member not found.")
             household = tx.get_doc(f"households/{household_id}") or {}
+            target_user = tx.get_doc(f"users/{target_uid}") or {}
             admin_uids = [u for u in household.get("admin_uids", []) if u != target_uid]
             member_uids = [u for u in household.get("member_uids", []) if u != target_uid]
             if member.get("status") == "ACTIVE" and not admin_uids:
@@ -332,7 +333,6 @@ class HouseholdService:
                 {"member_uids": member_uids, "admin_uids": admin_uids, "updated_at": now},
                 merge=True,
             )
-            target_user = tx.get_doc(f"users/{target_uid}") or {}
             hids = [h for h in target_user.get("household_ids", []) if h != household_id]
             active_hid = target_user.get("active_household_id")
             if active_hid == household_id:
@@ -345,3 +345,80 @@ class HouseholdService:
             return updated
 
         return self._store.run_transaction(_tx)
+
+    def leave_household(self, household_id: str, uid: str) -> dict[str, Any]:
+        self.require_active_member(household_id, uid)
+        now = utc_now().isoformat()
+
+        def _tx(tx: TransactionContext) -> dict[str, Any]:
+            member = tx.get_doc(f"households/{household_id}/household_members/{uid}")
+            if not member:
+                raise not_found("MEMBER_NOT_FOUND", "Member not found.")
+            household = tx.get_doc(f"households/{household_id}") or {}
+            user_doc = tx.get_doc(f"users/{uid}") or {}
+            admin_uids = [u for u in household.get("admin_uids", []) if u != uid]
+            member_uids = [u for u in household.get("member_uids", []) if u != uid]
+            if member.get("role") == "ADMIN" and not admin_uids:
+                raise bad_request("LAST_ADMIN", "Transfer ownership or promote another admin before leaving.")
+            if household.get("created_by_uid") == uid and admin_uids:
+                raise bad_request("OWNER_TRANSFER_REQUIRED", "Transfer household ownership before leaving.")
+
+            updated = {**member, "status": "LEFT", "updated_at": now}
+            tx.set_doc(f"households/{household_id}/household_members/{uid}", updated)
+            tx.set_doc(
+                f"households/{household_id}",
+                {"member_uids": member_uids, "admin_uids": admin_uids, "updated_at": now},
+                merge=True,
+            )
+            hids = [h for h in user_doc.get("household_ids", []) if h != household_id]
+            active_hid = user_doc.get("active_household_id")
+            if active_hid == household_id:
+                active_hid = hids[0] if hids else None
+            tx.set_doc(
+                f"users/{uid}",
+                {"household_ids": hids, "active_household_id": active_hid, "updated_at": now},
+                merge=True,
+            )
+            return updated
+
+        return self._store.run_transaction(_tx)
+
+    def transfer_ownership(self, household_id: str, actor_uid: str, new_owner_uid: str) -> dict[str, Any]:
+        household = self.require_admin(household_id, actor_uid)
+        if household.get("created_by_uid") != actor_uid:
+            raise forbidden("OWNER_ONLY", "Only the current household owner can transfer ownership.")
+        if new_owner_uid == actor_uid:
+            raise bad_request("SAME_OWNER", "New owner must be another active member.")
+        now = utc_now().isoformat()
+
+        def _tx(tx: TransactionContext) -> dict[str, Any]:
+            target = tx.get_doc(f"households/{household_id}/household_members/{new_owner_uid}")
+            if not target or target.get("status") != "ACTIVE":
+                raise bad_request("INVALID_NEW_OWNER", "Target user must be an active household member.")
+            hh = tx.get_doc(f"households/{household_id}") or {}
+            admin_uids = list(hh.get("admin_uids", []))
+            if new_owner_uid not in admin_uids:
+                admin_uids.append(new_owner_uid)
+            tx.set_doc(
+                f"households/{household_id}",
+                {"created_by_uid": new_owner_uid, "admin_uids": admin_uids, "updated_at": now},
+                merge=True,
+            )
+            updated_target = {**target, "role": "ADMIN", "updated_at": now}
+            tx.set_doc(f"households/{household_id}/household_members/{new_owner_uid}", updated_target)
+            return {"household_id": household_id, "owner_uid": new_owner_uid, "admin_uids": admin_uids}
+
+        res = self._store.run_transaction(_tx)
+        self._store.set_doc(
+            f"households/{household_id}/audit_logs/{uuid.uuid4()}",
+            {
+                "actor_uid": actor_uid,
+                "actor_type": "OWNER",
+                "action": "TRANSFER_OWNERSHIP",
+                "entity_type": "household",
+                "entity_id": household_id,
+                "summary": f"Ownership transferred from {actor_uid} to {new_owner_uid}",
+                "created_at": now,
+            },
+        )
+        return res

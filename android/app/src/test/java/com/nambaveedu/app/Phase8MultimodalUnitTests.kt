@@ -8,7 +8,7 @@ class Phase8MultimodalUnitTests {
 
     @Test
     fun `receiptScannerViewModel flags mismatch warning and never auto-saves before confirm`() {
-        val vm = ReceiptScannerViewModel()
+        val vm = ReceiptScannerViewModel(null)
         vm.loadExtractedSample(withMismatch = true)
         assertTrue(vm.uiState.value.warnings.isNotEmpty())
         assertFalse(vm.uiState.value.isConfirmed)

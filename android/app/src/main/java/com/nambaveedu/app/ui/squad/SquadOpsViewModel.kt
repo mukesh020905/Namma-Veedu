@@ -3,6 +3,7 @@ package com.nambaveedu.app.ui.squad
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nambaveedu.app.data.remote.NambaApiClient
+import com.nambaveedu.app.data.repository.FirebasePhase2Repository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,10 +101,84 @@ data class SquadOpsUiState(
 )
 
 @HiltViewModel
-class SquadOpsViewModel @Inject constructor() : ViewModel() {
+class SquadOpsViewModel @Inject constructor(
+    private val firebaseRepo: FirebasePhase2Repository?
+) : ViewModel() {
     private val _uiState = MutableStateFlow(SquadOpsUiState())
     val uiState: StateFlow<SquadOpsUiState> = _uiState.asStateFlow()
     private val apiClient = NambaApiClient()
+    private var liveModeActive: Boolean = false
+
+    fun enableDemoMode() {
+        liveModeActive = false
+        _uiState.value = SquadOpsUiState()
+    }
+
+    fun enableLiveMode(householdId: String? = null) {
+        liveModeActive = true
+        val uid = firebaseRepo?.currentUid().orEmpty()
+        _uiState.value = SquadOpsUiState(
+            currentUid = uid,
+            members = emptyList(),
+            tasks = emptyList(),
+            groceries = emptyList(),
+            inventory = emptyList(),
+            guests = emptyList(),
+            maintenance = emptyList(),
+            statusMessage = null
+        )
+        val repo = firebaseRepo ?: return
+        viewModelScope.launch {
+            val tok = repo.getFreshIdToken().getOrElse { err ->
+                _uiState.update { it.copy(statusMessage = "Auth error: ${err.message}") }
+                return@launch
+            }
+            val hid = householdId ?: run {
+                val hRes = repo.api.requestJson("GET", "/api/v1/households", tok)
+                val arr = hRes.getOrNull()?.optJSONArray("data")
+                if (arr != null && arr.length() > 0) arr.getJSONObject(0).getString("id") else null
+            } ?: return@launch
+
+            val mRes = repo.api.requestJson("GET", "/api/v1/members", tok, householdId = hid)
+            val liveMembers = mutableListOf<SquadMemberOpsUi>()
+            mRes.getOrNull()?.optJSONArray("data")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    liveMembers.add(
+                        SquadMemberOpsUi(
+                            uid = m.optString("uid"),
+                            name = m.optString("display_name").ifBlank { m.optString("email", "Member") },
+                            availability = AvailabilityUi.AT_HOME,
+                            dinnerAttending = true
+                        )
+                    )
+                }
+            }
+            val gRes = repo.api.requestJson("GET", "/api/v1/groceries", tok, householdId = hid)
+            val liveGroceries = mutableListOf<GroceryItemUi>()
+            gRes.getOrNull()?.optJSONArray("data")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val g = arr.getJSONObject(i)
+                    liveGroceries.add(
+                        GroceryItemUi(
+                            id = g.optString("id"),
+                            name = g.optString("name"),
+                            quantityLabel = g.optString("quantity_label", "1"),
+                            isPurchased = g.optBoolean("is_purchased", false),
+                            convertedExpenseId = g.optString("converted_expense_id").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    members = liveMembers,
+                    groceries = liveGroceries,
+                    statusMessage = if (gRes.isFailure) "Live Ops sync error: ${gRes.exceptionOrNull()?.message}" else null
+                )
+            }
+        }
+    }
 
     fun setAvailability(status: AvailabilityUi) {
         _uiState.update { state ->

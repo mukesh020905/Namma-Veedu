@@ -14,13 +14,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.nambaveedu.app.R
 import com.nambaveedu.app.ui.components.DemoDataBanner
 import com.nambaveedu.app.ui.theme.NambaTheme
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -31,12 +39,16 @@ fun LoginScreen(
     onPasswordChange: (String) -> Unit,
     onTogglePassword: () -> Unit,
     onLoginClick: () -> Unit,
+    onGoogleIdToken: (String) -> Unit = {},
+    onGoogleAuthError: (String) -> Unit = {},
     onDemoLoginClick: () -> Unit,
     onNavigateToRegister: () -> Unit,
     onSendPasswordReset: (String) -> Unit,
     onClearResetMessage: () -> Unit
 ) {
     val colors = NambaTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showForgotSheet by remember { mutableStateOf(false) }
 
     Column(
@@ -50,7 +62,7 @@ fun LoginScreen(
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
-            DemoDataBanner(label = "PHASE 1 AUTH UI • Demo mode ready (Backend connects in Phase 2)")
+            DemoDataBanner(label = "LIVE MODE READY • Firebase Auth + FastAPI (or Quick Demo below)")
             Spacer(modifier = Modifier.height(24.dp))
             Text(
                 text = if (playfulCopy) "Hey, Bro! 👋" else "Sign In",
@@ -111,6 +123,7 @@ fun LoginScreen(
             Spacer(modifier = Modifier.height(10.dp))
             Button(
                 onClick = onLoginClick,
+                enabled = !state.isLoading,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp),
@@ -120,7 +133,51 @@ fun LoginScreen(
                     contentColor = colors.onAccentPrimary
                 )
             ) {
-                Text("Sign In", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (state.isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = colors.onAccentPrimary,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Sign In", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        runCatching {
+                            val webClientId = context.getString(R.string.default_web_client_id)
+                            val googleIdOption = GetGoogleIdOption.Builder()
+                                .setFilterByAuthorizedAccounts(false)
+                                .setServerClientId(webClientId)
+                                .build()
+                            val request = GetCredentialRequest.Builder()
+                                .addCredentialOption(googleIdOption)
+                                .build()
+                            val result = CredentialManager.create(context).getCredential(context, request)
+                            val cred = result.credential
+                            if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                                onGoogleIdToken(googleCred.idToken)
+                            } else {
+                                onGoogleAuthError("Unsupported Google credential returned.")
+                            }
+                        }.onFailure { err ->
+                            onGoogleAuthError(err.message ?: "Google Sign-In cancelled or unavailable.")
+                        }
+                    }
+                },
+                enabled = !state.isLoading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, colors.border)
+            ) {
+                Text("Continue with Google", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -289,6 +346,7 @@ fun RegisterScreen(
         Spacer(modifier = Modifier.height(20.dp))
         Button(
             onClick = onRegisterClick,
+            enabled = !state.isLoading,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp),
@@ -298,7 +356,15 @@ fun RegisterScreen(
                 contentColor = colors.onAccentPrimary
             )
         ) {
-            Text("Create Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (state.isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = colors.onAccentPrimary,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Text("Create Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))

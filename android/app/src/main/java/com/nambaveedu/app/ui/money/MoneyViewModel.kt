@@ -1,13 +1,17 @@
 package com.nambaveedu.app.ui.money
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.nambaveedu.app.data.finance.DebtTransfer
 import com.nambaveedu.app.data.finance.FinanceCalculator
+import com.nambaveedu.app.data.repository.FirebasePhase2Repository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.UUID
 import javax.inject.Inject
 
@@ -87,9 +91,128 @@ data class MoneyUiState(
 )
 
 @HiltViewModel
-class MoneyViewModel @Inject constructor() : ViewModel() {
+class MoneyViewModel @Inject constructor(
+    private val firebaseRepo: FirebasePhase2Repository?
+) : ViewModel() {
     private val _uiState = MutableStateFlow(recalculate(MoneyUiState()))
     val uiState: StateFlow<MoneyUiState> = _uiState.asStateFlow()
+
+    private var liveModeActive: Boolean = false
+    private var activeHouseholdId: String? = null
+
+    fun enableLiveMode(householdId: String? = null) {
+        liveModeActive = true
+        activeHouseholdId = householdId
+        _uiState.update {
+            it.copy(
+                currentUserId = firebaseRepo?.currentUid() ?: it.currentUserId,
+                expenses = emptyList(),
+                settlements = emptyList(),
+                balancesPaise = emptyMap(),
+                simplifiedTransfers = emptyList(),
+                statusMessage = if (householdId == null) "Loading live expenses..." else null
+            )
+        }
+        refreshLive()
+    }
+
+    fun refreshLive() {
+        val repo = firebaseRepo ?: return
+        viewModelScope.launch {
+            val tok = repo.getFreshIdToken().getOrElse { err ->
+                _uiState.update { it.copy(statusMessage = "Auth error: ${err.message}") }
+                return@launch
+            }
+            val hid = activeHouseholdId ?: run {
+                val hRes = repo.api.requestJson("GET", "/api/v1/households", tok)
+                val arr = hRes.getOrNull()?.optJSONArray("data")
+                if (arr != null && arr.length() > 0) arr.getJSONObject(0).getString("id") else null
+            }
+            if (hid == null) {
+                _uiState.update { it.copy(statusMessage = "Create or join a household first.") }
+                return@launch
+            }
+            activeHouseholdId = hid
+
+            val membersRes = repo.api.requestJson("GET", "/api/v1/members", tok, householdId = hid)
+            val liveMemberNames = mutableMapOf<String, String>()
+            membersRes.getOrNull()?.optJSONArray("data")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    val uid = m.optString("uid")
+                    if (uid.isNotBlank()) {
+                        liveMemberNames[uid] = m.optString("display_name").ifBlank { m.optString("email", uid) }
+                    }
+                }
+            }
+
+            val expRes = repo.api.requestJson("GET", "/api/v1/expenses", tok, householdId = hid)
+            if (expRes.isFailure) {
+                val err = expRes.exceptionOrNull()
+                _uiState.update { it.copy(statusMessage = "Live API error (no mock fallback): ${err?.message}") }
+                return@launch
+            }
+
+            val loadedExpenses = mutableListOf<ExpenseItemUi>()
+            expRes.getOrNull()?.optJSONArray("data")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val splitsObj = o.optJSONObject("splits_paise")
+                    val splitsMap = mutableMapOf<String, Long>()
+                    if (splitsObj != null) {
+                        splitsObj.keys().forEach { k -> splitsMap[k] = splitsObj.optLong(k, 0L) }
+                    }
+                    val mode = when (o.optString("split_mode")) {
+                        "CUSTOM" -> SplitModeUi.CUSTOM
+                        "MEAL_ATTENDANCE" -> SplitModeUi.MEAL_ATTENDANCE
+                        else -> SplitModeUi.EQUAL
+                    }
+                    loadedExpenses.add(
+                        ExpenseItemUi(
+                            id = o.getString("id"),
+                            title = o.getString("title"),
+                            category = o.getString("category"),
+                            paidById = o.getString("paid_by_uid"),
+                            amountPaise = o.getLong("amount_paise"),
+                            splitMode = mode,
+                            splits = splitsMap,
+                            isReversed = o.optString("status") == "REVERSED"
+                        )
+                    )
+                }
+            }
+
+            val balRes = repo.api.requestJson("GET", "/api/v1/settlements/balances", tok, householdId = hid)
+            val liveBalances = mutableMapOf<String, Long>()
+            val liveTransfers = mutableListOf<DebtTransfer>()
+            balRes.getOrNull()?.optJSONObject("data")?.let { data ->
+                data.optJSONObject("balances_paise")?.let { bObj ->
+                    bObj.keys().forEach { k -> liveBalances[k] = bObj.optLong(k, 0L) }
+                }
+                data.optJSONArray("simplified_transfers")?.let { tArr ->
+                    for (i in 0 until tArr.length()) {
+                        val t = tArr.getJSONObject(i)
+                        val from = t.optString("from_uid")
+                        val to = t.optString("to_uid")
+                        val amt = t.optLong("amount_paise", 0L)
+                        if (from.isNotBlank() && to.isNotBlank() && amt > 0L) {
+                            liveTransfers.add(DebtTransfer(from, to, amt))
+                        }
+                    }
+                }
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    memberNames = if (liveMemberNames.isNotEmpty()) liveMemberNames else state.memberNames,
+                    expenses = loadedExpenses,
+                    balancesPaise = liveBalances,
+                    simplifiedTransfers = liveTransfers,
+                    statusMessage = null
+                )
+            }
+        }
+    }
 
     private fun recalculate(state: MoneyUiState): MoneyUiState {
         val bal = state.memberNames.keys.associateWith { 0L }.toMutableMap()
@@ -141,6 +264,37 @@ class MoneyViewModel @Inject constructor() : ViewModel() {
             _uiState.update { it.copy(statusMessage = err.message ?: "Invalid split") }
             return false
         }
+        if (liveModeActive) {
+            val repo = firebaseRepo ?: return false
+            val hid = activeHouseholdId
+            if (hid == null) {
+                _uiState.update { it.copy(statusMessage = "Create or join a household before adding expenses.") }
+                return false
+            }
+            viewModelScope.launch {
+                val tok = repo.getFreshIdToken().getOrElse { err ->
+                    _uiState.update { it.copy(statusMessage = "Auth error: ${err.message}") }
+                    return@launch
+                }
+                val body = JSONObject().apply {
+                    put("title", title.trim())
+                    put("category", category)
+                    put("paid_by_uid", state.currentUserId)
+                    put("amount_paise", paise)
+                    put("split_mode", splitMode.name)
+                    put("participant_uids", org.json.JSONArray(members))
+                    if (splitMode == SplitModeUi.CUSTOM) {
+                        put("custom_splits_paise", JSONObject(splits.mapValues { it.value }))
+                    }
+                }
+                val res = repo.api.postJson("/api/v1/expenses", tok, body, householdId = hid, idempotencyKey = UUID.randomUUID().toString())
+                res.fold(
+                    onSuccess = { refreshLive() },
+                    onFailure = { err -> _uiState.update { it.copy(statusMessage = "Save failed: ${err.message}") } }
+                )
+            }
+            return true
+        }
         val item = ExpenseItemUi(
             id = UUID.randomUUID().toString(),
             title = title.trim(),
@@ -157,6 +311,22 @@ class MoneyViewModel @Inject constructor() : ViewModel() {
     }
 
     fun reverseExpense(expenseId: String) {
+        if (liveModeActive) {
+            val repo = firebaseRepo ?: return
+            val hid = activeHouseholdId ?: return
+            viewModelScope.launch {
+                val tok = repo.getFreshIdToken().getOrElse { err ->
+                    _uiState.update { it.copy(statusMessage = "Auth error: ${err.message}") }
+                    return@launch
+                }
+                val res = repo.api.postJson("/api/v1/expenses/$expenseId/reverse", tok, JSONObject(), householdId = hid)
+                res.fold(
+                    onSuccess = { refreshLive() },
+                    onFailure = { err -> _uiState.update { it.copy(statusMessage = "Reverse failed: ${err.message}") } }
+                )
+            }
+            return
+        }
         _uiState.update { state ->
             recalculate(
                 state.copy(
@@ -176,13 +346,54 @@ class MoneyViewModel @Inject constructor() : ViewModel() {
             amountPaise = amountPaise,
             note = "Namba Veedu Settlement"
         )
+        val upiRef = "UPI-${UUID.randomUUID().toString().take(6).uppercase()}"
+        if (liveModeActive) {
+            val repo = firebaseRepo ?: return
+            val hid = activeHouseholdId ?: return
+            viewModelScope.launch {
+                val tok = repo.getFreshIdToken().getOrElse { err ->
+                    _uiState.update { it.copy(statusMessage = "Auth error: ${err.message}") }
+                    return@launch
+                }
+                val body = JSONObject().apply {
+                    put("receiver_uid", receiverId)
+                    put("amount_paise", amountPaise)
+                    put("payment_method", "UPI")
+                    put("upi_reference", upiRef)
+                }
+                val res = repo.api.postJson("/api/v1/settlements", tok, body, householdId = hid, idempotencyKey = UUID.randomUUID().toString())
+                res.fold(
+                    onSuccess = { json ->
+                        val data = json.optJSONObject("data")
+                        val createdId = data?.optString("id") ?: UUID.randomUUID().toString()
+                        val pending = SettlementItemUi(
+                            id = createdId,
+                            payerId = state.currentUserId,
+                            receiverId = receiverId,
+                            amountPaise = amountPaise,
+                            status = data?.optString("status") ?: "PENDING_CONFIRMATION",
+                            upiReference = upiRef
+                        )
+                        _uiState.update {
+                            it.copy(
+                                settlements = listOf(pending) + it.settlements,
+                                pendingUpiUri = uri,
+                                statusMessage = "UPI settlement recorded — awaiting $receiverName's confirmation"
+                            )
+                        }
+                    },
+                    onFailure = { err -> _uiState.update { it.copy(statusMessage = "Settlement failed: ${err.message}") } }
+                )
+            }
+            return
+        }
         val pending = SettlementItemUi(
             id = UUID.randomUUID().toString(),
             payerId = state.currentUserId,
             receiverId = receiverId,
             amountPaise = amountPaise,
             status = "PENDING_CONFIRMATION",
-            upiReference = "UPI-${UUID.randomUUID().toString().take(6).uppercase()}"
+            upiReference = upiRef
         )
         _uiState.update {
             it.copy(
@@ -194,6 +405,32 @@ class MoneyViewModel @Inject constructor() : ViewModel() {
     }
 
     fun confirmSettlement(settlementId: String) {
+        if (liveModeActive) {
+            val repo = firebaseRepo ?: return
+            val hid = activeHouseholdId ?: return
+            viewModelScope.launch {
+                val tok = repo.getFreshIdToken().getOrElse { err ->
+                    _uiState.update { it.copy(statusMessage = "Auth error: ${err.message}") }
+                    return@launch
+                }
+                val res = repo.api.postJson("/api/v1/settlements/$settlementId/confirm", tok, JSONObject(), householdId = hid)
+                res.fold(
+                    onSuccess = {
+                        _uiState.update { state ->
+                            state.copy(
+                                settlements = state.settlements.map {
+                                    if (it.id == settlementId) it.copy(status = "CONFIRMED") else it
+                                },
+                                statusMessage = "Settlement confirmed"
+                            )
+                        }
+                        refreshLive()
+                    },
+                    onFailure = { err -> _uiState.update { it.copy(statusMessage = "Confirm failed: ${err.message}") } }
+                )
+            }
+            return
+        }
         _uiState.update { state ->
             recalculate(
                 state.copy(

@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import base64
-import json
-import re
 import uuid
 from typing import Any, Protocol
 
-from app.core.config import settings
 from app.core.errors import AppError, bad_request, not_found
 from app.core.firebase import DocumentStore, utc_now
 from app.core.security import AuthenticatedUser
@@ -30,54 +26,22 @@ class VisionTransport(Protocol):
         ...
 
 
-class HuggingFaceSpeechTransport:
+class UnconfiguredSpeechTransport:
     def transcribe(self, audio_bytes: bytes, mime_type: str) -> str:
-        if not settings.hf_token:
-            raise AppError(503, "AI_UNAVAILABLE", "HF_TOKEN is not configured for Whisper ASR.")
-        from huggingface_hub import InferenceClient
-
-        client = InferenceClient(
-            provider=settings.hf_speech_provider or "auto",
-            api_key=settings.hf_token,
-            timeout=settings.ai_request_timeout,
+        raise AppError(
+            503,
+            "VOICE_ON_DEVICE_REQUIRED",
+            "Server-side Whisper ASR was removed. Use Android SpeechRecognizer (en-IN / ta-IN) and send text to /api/v1/ai/chat.",
         )
-        res = client.automatic_speech_recognition(audio=audio_bytes, model=settings.hf_speech_model)
-        return getattr(res, "text", str(res))
 
 
-class HuggingFaceVisionTransport:
+class UnconfiguredVisionTransport:
     def extract_receipt_json(self, image_bytes: bytes, mime_type: str) -> dict[str, Any]:
-        if not settings.hf_token:
-            raise AppError(503, "AI_UNAVAILABLE", "HF_TOKEN is not configured for Receipt Vision.")
-        from huggingface_hub import InferenceClient
-
-        b64 = base64.b64encode(image_bytes).decode("ascii")
-        client = InferenceClient(
-            provider=settings.hf_vision_provider or "auto",
-            api_key=settings.hf_token,
-            timeout=settings.ai_request_timeout,
+        raise AppError(
+            503,
+            "OCR_ON_DEVICE_REQUIRED",
+            "Server-side Vision image upload was removed. Use on-device ML Kit OCR and send extracted text to /api/v1/ai/receipt/parse.",
         )
-        prompt = (
-            "Extract receipt fields as JSON with keys: merchant_name, purchase_date, "
-            "line_items (list of {name, quantity, price_paise}), tax_paise, total_paise, "
-            "suggested_category, unreadable (bool)."
-        )
-        resp = client.chat.completions.create(
-            model=settings.hf_vision_model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
-                        {"type": "text", "text": prompt},
-                    ],
-                }
-            ],
-            max_tokens=settings.ai_max_output_tokens,
-        )
-        raw = resp.choices[0].message.content or "{}"
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        return json.loads(match.group(0)) if match else {"unreadable": True}
 
 
 class MultimodalAiService:
@@ -92,8 +56,8 @@ class MultimodalAiService:
         self._store = store
         self._house = house_svc
         self._finance = finance_svc
-        self._speech = speech_transport or HuggingFaceSpeechTransport()
-        self._vision = vision_transport or HuggingFaceVisionTransport()
+        self._speech = speech_transport or UnconfiguredSpeechTransport()
+        self._vision = vision_transport or UnconfiguredVisionTransport()
 
     def transcribe_voice(
         self,
@@ -108,7 +72,7 @@ class MultimodalAiService:
         if not audio_bytes or len(audio_bytes) > MAX_MEDIA_BYTES:
             raise bad_request("INVALID_AUDIO_SIZE", "Audio file is empty or exceeds 10 MB.")
         text = self._speech.transcribe(audio_bytes, mime_type)
-        return {"transcript": text.strip(), "model": settings.hf_speech_model}
+        return {"transcript": text.strip(), "model": "android-speech-recognizer"}
 
     def scan_receipt(
         self,

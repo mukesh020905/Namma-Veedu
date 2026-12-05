@@ -9,7 +9,7 @@ class Phase4OpsUnitTests {
 
     @Test
     fun `squadOpsViewModel rotates task skipping away members`() {
-        val vm = SquadOpsViewModel()
+        val vm = SquadOpsViewModel(null)
         // Initially t1 is at idx 0 (uid-1); uid-4 is AWAY
         vm.rotateTask("t1")
         assertEquals("uid-2", vm.uiState.value.tasks.first { it.id == "t1" }.assignedToUid)
@@ -22,7 +22,7 @@ class Phase4OpsUnitTests {
 
     @Test
     fun `squadOpsViewModel prevents duplicate grocery expense conversion and tracks low stock`() {
-        val vm = SquadOpsViewModel()
+        val vm = SquadOpsViewModel(null)
         vm.purchaseAndConvertGrocery("g1")
         assertTrue(vm.uiState.value.groceries.first { it.id == "g1" }.isPurchased)
         assertNotNull(vm.uiState.value.groceries.first { it.id == "g1" }.convertedExpenseId)
@@ -38,7 +38,7 @@ class Phase4OpsUnitTests {
 
     @Test
     fun `squadOpsViewModel updates availability, guests, and maintenance status`() {
-        val vm = SquadOpsViewModel()
+        val vm = SquadOpsViewModel(null)
         vm.setAvailability(AvailabilityUi.TRAVELLING)
         assertEquals(AvailabilityUi.TRAVELLING, vm.uiState.value.members.first { it.uid == "uid-1" }.availability)
 

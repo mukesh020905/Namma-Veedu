@@ -55,6 +55,20 @@ class HouseChatViewModel @Inject constructor() : ViewModel() {
     private val _uiState = MutableStateFlow(HouseChatUiState())
     val uiState: StateFlow<HouseChatUiState> = _uiState.asStateFlow()
 
+    fun enableDemoMode() {
+        _uiState.value = HouseChatUiState()
+    }
+
+    fun enableLiveMode() {
+        _uiState.value = HouseChatUiState(
+            connectionState = WsConnectionState.DISCONNECTED,
+            activeConversationId = "live_group",
+            conversations = listOf(ConversationUi("live_group", "Household Group", isDirect = false, unreadCount = 0)),
+            messages = emptyList(),
+            fcmRegistered = true
+        )
+    }
+
     fun selectConversation(convId: String) {
         _uiState.update { state ->
             state.copy(

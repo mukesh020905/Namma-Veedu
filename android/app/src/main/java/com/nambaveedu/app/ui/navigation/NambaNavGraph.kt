@@ -22,9 +22,13 @@ import com.nambaveedu.app.ui.auth.RegisterScreen
 import com.nambaveedu.app.ui.chat.HouseChatViewModel
 import com.nambaveedu.app.ui.dashboard.DashboardScreen
 import com.nambaveedu.app.ui.dashboard.DashboardViewModel
+import com.nambaveedu.app.ui.household.HouseholdViewModel
 import com.nambaveedu.app.ui.money.MoneyScreen
 import com.nambaveedu.app.ui.money.MoneyViewModel
+import com.nambaveedu.app.ui.money.SplitModeUi
 import com.nambaveedu.app.ui.onboarding.OnboardingScreen
+import com.nambaveedu.app.ui.receipt.ReceiptScannerBottomSheet
+import com.nambaveedu.app.ui.receipt.ReceiptScannerViewModel
 import com.nambaveedu.app.ui.settings.AppSettingsViewModel
 import com.nambaveedu.app.ui.splash.SplashScreen
 import com.nambaveedu.app.ui.squad.SquadOpsScreen
@@ -65,7 +69,8 @@ fun NambaNavGraph(
         composable(Routes.SPLASH) {
             SplashScreen(
                 onFinished = {
-                    rootNavController.navigate(Routes.ONBOARDING) {
+                    val dest = if (authState.isAuthenticated) Routes.MAIN else Routes.ONBOARDING
+                    rootNavController.navigate(dest) {
                         popUpTo(Routes.SPLASH) { inclusive = true }
                     }
                 }
@@ -81,6 +86,13 @@ fun NambaNavGraph(
             )
         }
         composable(Routes.LOGIN) {
+            LaunchedEffect(authState.isAuthenticated) {
+                if (authState.isAuthenticated) {
+                    rootNavController.navigate(Routes.MAIN) {
+                        popUpTo(Routes.LOGIN) { inclusive = true }
+                    }
+                }
+            }
             LoginScreen(
                 state = authState,
                 playfulCopy = settingsState.playfulCopyEnabled,
@@ -94,6 +106,8 @@ fun NambaNavGraph(
                         }
                     }
                 },
+                onGoogleIdToken = authViewModel::signInWithGoogleIdToken,
+                onGoogleAuthError = authViewModel::setAuthError,
                 onDemoLoginClick = {
                     if (authViewModel.demoLogin()) {
                         rootNavController.navigate(Routes.MAIN) {
@@ -107,6 +121,13 @@ fun NambaNavGraph(
             )
         }
         composable(Routes.REGISTER) {
+            LaunchedEffect(authState.isAuthenticated) {
+                if (authState.isAuthenticated) {
+                    rootNavController.navigate(Routes.MAIN) {
+                        popUpTo(Routes.LOGIN) { inclusive = true }
+                    }
+                }
+            }
             RegisterScreen(
                 state = authState,
                 onFullNameChange = authViewModel::onFullNameChange,
@@ -128,6 +149,7 @@ fun NambaNavGraph(
             MainShellScreen(
                 settingsViewModel = settingsViewModel,
                 userEmail = authState.email,
+                isDemoSession = authState.isDemoSession,
                 onLogout = {
                     authViewModel.logout()
                     rootNavController.navigate(Routes.LOGIN) {
@@ -143,19 +165,42 @@ fun NambaNavGraph(
 fun MainShellScreen(
     settingsViewModel: AppSettingsViewModel,
     userEmail: String,
+    isDemoSession: Boolean,
     onLogout: () -> Unit
 ) {
     val tabNavController = rememberNavController()
     val dashboardViewModel: DashboardViewModel = hiltViewModel()
     val moneyViewModel: MoneyViewModel = hiltViewModel()
+    val householdViewModel: HouseholdViewModel = hiltViewModel()
     val squadOpsViewModel: SquadOpsViewModel = hiltViewModel()
     val houseChatViewModel: HouseChatViewModel = hiltViewModel()
     val veeduAiViewModel: VeeduAiViewModel = hiltViewModel()
+    val receiptScannerViewModel: ReceiptScannerViewModel = hiltViewModel()
+    var showReceiptScanner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isDemoSession) {
+        if (isDemoSession) {
+            dashboardViewModel.enableDemoMode()
+            householdViewModel.enableDemoMode()
+            squadOpsViewModel.enableDemoMode()
+            houseChatViewModel.enableDemoMode()
+            veeduAiViewModel.enableDemoMode()
+        } else {
+            dashboardViewModel.enableLiveMode()
+            moneyViewModel.enableLiveMode()
+            householdViewModel.enableLiveMode()
+            squadOpsViewModel.enableLiveMode()
+            houseChatViewModel.enableLiveMode()
+            veeduAiViewModel.enableLiveMode()
+        }
+    }
     val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
     val moneyState by moneyViewModel.uiState.collectAsStateWithLifecycle()
+    val householdState by householdViewModel.uiState.collectAsStateWithLifecycle()
     val squadOpsState by squadOpsViewModel.uiState.collectAsStateWithLifecycle()
     val houseChatState by houseChatViewModel.uiState.collectAsStateWithLifecycle()
     val veeduAiState by veeduAiViewModel.uiState.collectAsStateWithLifecycle()
+    val receiptState by receiptScannerViewModel.uiState.collectAsStateWithLifecycle()
     val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val colors = NambaTheme.colors
 
@@ -230,13 +275,17 @@ fun MainShellScreen(
                     playfulCopy = settingsState.playfulCopyEnabled,
                     onSendPrompt = veeduAiViewModel::sendPrompt,
                     onConfirmAction = veeduAiViewModel::confirmAction,
-                    onRejectAction = veeduAiViewModel::rejectAction
+                    onRejectAction = veeduAiViewModel::rejectAction,
+                    onRetry = veeduAiViewModel::retryLastPrompt,
+                    onSelectVoiceLang = veeduAiViewModel::setVoiceLanguage,
+                    onOpenReceiptScanner = { showReceiptScanner = true }
                 )
             }
             composable(BottomTab.SQUAD.route) {
                 SquadOpsScreen(
                     state = squadOpsState,
                     chatState = houseChatState,
+                    householdState = householdState,
                     onSetAvailability = squadOpsViewModel::setAvailability,
                     onToggleMeal = squadOpsViewModel::toggleMeal,
                     onRotateTask = squadOpsViewModel::rotateTask,
@@ -251,6 +300,23 @@ fun MainShellScreen(
                     onSendChatMessage = houseChatViewModel::sendMessage,
                     onSimulateReconnect = houseChatViewModel::simulateDisconnectAndReconnect,
                     onMarkReconnected = houseChatViewModel::markReconnected,
+                    onCreateHousehold = householdViewModel::createHousehold,
+                    onJoinHousehold = householdViewModel::joinHousehold,
+                    onSwitchHousehold = { hid ->
+                        householdViewModel.switchHousehold(hid)
+                        if (!isDemoSession) {
+                            moneyViewModel.enableLiveMode(hid)
+                            squadOpsViewModel.enableLiveMode(hid)
+                            veeduAiViewModel.enableLiveMode(hid)
+                        }
+                    },
+                    onGenerateInvite = householdViewModel::generateInviteCode,
+                    onApproveMember = householdViewModel::approveMember,
+                    onRemoveMember = householdViewModel::removeMember,
+                    onEditHousehold = householdViewModel::editHousehold,
+                    onLeaveHousehold = householdViewModel::leaveHousehold,
+                    onTransferOwnership = householdViewModel::transferOwnership,
+                    onClearHouseholdMessage = householdViewModel::clearMessage,
                     onClearMessage = squadOpsViewModel::clearMessage
                 )
             }
@@ -258,12 +324,48 @@ fun MainShellScreen(
                 MeTabScreen(
                     settings = settingsState,
                     userEmail = userEmail,
+                    householdState = householdState,
+                    onConnectDrive = householdViewModel::connectGoogleDrive,
+                    onDisconnectDrive = householdViewModel::disconnectGoogleDrive,
+                    onExportBackup = householdViewModel::exportBackup,
+                    onPreviewRestore = householdViewModel::previewRestore,
+                    onConfirmRestore = householdViewModel::confirmRestore,
                     onToggleTheme = settingsViewModel::toggleTheme,
                     onTogglePlayfulCopy = settingsViewModel::togglePlayfulCopy,
                     onSelectLanguage = settingsViewModel::setLanguage,
                     onLogout = onLogout
                 )
             }
+        }
+
+        if (showReceiptScanner) {
+            ReceiptScannerBottomSheet(
+                state = receiptState,
+                onDismiss = { showReceiptScanner = false },
+                onLoadSample = receiptScannerViewModel::loadExtractedSample,
+                onProcessOcrText = { text ->
+                    receiptScannerViewModel.processOcrText(
+                        ocrText = text,
+                        isLiveMode = !isDemoSession,
+                        householdId = householdState.activeHousehold.id.takeIf { it.isNotBlank() }
+                    )
+                },
+                onMerchantChange = receiptScannerViewModel::onMerchantChange,
+                onTotalChange = receiptScannerViewModel::onTotalTextChange,
+                onConfirm = {
+                    val ok = receiptScannerViewModel.confirmReceiptExpense()
+                    if (ok) {
+                        val s = receiptScannerViewModel.uiState.value
+                        moneyViewModel.addExpense(
+                            title = s.merchantName,
+                            amountText = s.editableTotalText,
+                            category = s.category,
+                            splitMode = SplitModeUi.EQUAL
+                        )
+                    }
+                    ok
+                }
+            )
         }
     }
 }

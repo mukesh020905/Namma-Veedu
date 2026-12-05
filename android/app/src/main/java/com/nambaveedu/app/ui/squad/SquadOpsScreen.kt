@@ -14,12 +14,14 @@ import com.nambaveedu.app.ui.chat.HouseChatSection
 import com.nambaveedu.app.ui.chat.HouseChatUiState
 import com.nambaveedu.app.ui.components.NambaCard
 import com.nambaveedu.app.ui.components.StatusPill
+import com.nambaveedu.app.ui.household.HouseholdManagementUiState
 import com.nambaveedu.app.ui.theme.NambaTheme
 
 @Composable
 fun SquadOpsScreen(
     state: SquadOpsUiState,
     chatState: HouseChatUiState = HouseChatUiState(),
+    householdState: HouseholdManagementUiState = HouseholdManagementUiState(),
     onSetAvailability: (AvailabilityUi) -> Unit,
     onToggleMeal: (String) -> Unit,
     onRotateTask: (String) -> Unit,
@@ -34,12 +36,22 @@ fun SquadOpsScreen(
     onSendChatMessage: (String) -> Unit = {},
     onSimulateReconnect: () -> Unit = {},
     onMarkReconnected: () -> Unit = {},
+    onCreateHousehold: (String, String) -> Unit = { _, _ -> },
+    onJoinHousehold: (String) -> Unit = {},
+    onSwitchHousehold: (String) -> Unit = {},
+    onGenerateInvite: () -> Unit = {},
+    onApproveMember: (String) -> Unit = {},
+    onRemoveMember: (String) -> Unit = {},
+    onEditHousehold: (String) -> Unit = {},
+    onLeaveHousehold: () -> Unit = {},
+    onTransferOwnership: (String) -> Unit = {},
+    onClearHouseholdMessage: () -> Unit = {},
     onClearMessage: () -> Unit
 ) {
     val colors = NambaTheme.colors
     var selectedSection by remember { mutableIntStateOf(0) }
     val chatLabel = if (chatState.totalUnread > 0) "Chat (${chatState.totalUnread})" else "Chat"
-    val sections = listOf("Meals", "Tasks", "Groceries", "Guests & Fix", chatLabel)
+    val sections = listOf("Meals", "Tasks", "Groceries", "Guests & Fix", chatLabel, "House")
 
     Column(
         modifier = Modifier
@@ -284,6 +296,133 @@ fun SquadOpsScreen(
                                     }
                                     TextButton(onClick = { onAdvanceMaintenance(mt.id) }) {
                                         Text(mt.status, color = colors.accentSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                5 -> {
+                    if (householdState.statusMessage != null) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.accentPrimary.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(householdState.statusMessage, color = colors.accentPrimary, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = onClearHouseholdMessage) { Text("OK", color = colors.accentPrimary) }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        NambaCard {
+                            Text("Active Household", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(householdState.activeHousehold.name, style = MaterialTheme.typography.headlineSmall, color = colors.accentPrimary)
+                            if (householdState.households.size > 1) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    householdState.households.forEach { h ->
+                                        FilterChip(
+                                            selected = h.id == householdState.activeHousehold.id,
+                                            onClick = { onSwitchHousehold(h.id) },
+                                            label = { Text(h.name) }
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = onGenerateInvite) {
+                                    Text("Generate Invite Code")
+                                }
+                                if (householdState.isLiveMode && householdState.activeHousehold.id.isNotBlank()) {
+                                    TextButton(onClick = onLeaveHousehold) {
+                                        Text("Leave House", color = colors.error)
+                                    }
+                                }
+                            }
+                            if (householdState.generatedInviteCode != null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    "Invite Code: ${householdState.generatedInviteCode}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.accentSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        var newHouseName by remember { mutableStateOf("") }
+                        var joinCode by remember { mutableStateOf("") }
+                        NambaCard {
+                            Text("Create or Join Household", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = newHouseName,
+                                    onValueChange = { newHouseName = it },
+                                    label = { Text("New house name") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(onClick = { onCreateHousehold(newHouseName, ""); newHouseName = "" }) { Text("Create") }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = joinCode,
+                                    onValueChange = { joinCode = it },
+                                    label = { Text("Invite code") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(onClick = { onJoinHousehold(joinCode); joinCode = "" }) { Text("Join") }
+                            }
+                        }
+                    }
+                    item {
+                        NambaCard {
+                            Text("Household Members", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            if (householdState.members.isEmpty()) {
+                                Text("No members loaded yet.", color = colors.textSecondary)
+                            } else {
+                                householdState.members.forEach { m ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(m.display_name, color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                                            Text("${m.role} • ${m.status}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                                        }
+                                        Row {
+                                            if (m.status == "PENDING") {
+                                                TextButton(onClick = { onApproveMember(m.uid) }) {
+                                                    Text("Approve", color = colors.accentPrimary)
+                                                }
+                                            }
+                                            if (m.role != "ADMIN") {
+                                                TextButton(onClick = { onRemoveMember(m.uid) }) {
+                                                    Text("Remove", color = colors.error)
+                                                }
+                                            }
+                                            if (householdState.isLiveMode && m.status == "ACTIVE" && m.uid != householdState.currentUid) {
+                                                TextButton(onClick = { onTransferOwnership(m.uid) }) {
+                                                    Text("Make Owner", color = colors.accentSecondary)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

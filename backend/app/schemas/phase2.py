@@ -45,3 +45,7 @@ class MemberRoleUpdateRequest(BaseModel):
 class DriveOAuthCallbackRequest(BaseModel):
     code: str = Field(min_length=1)
     state: str | None = None
+
+
+class TransferOwnershipRequest(BaseModel):
+    new_owner_uid: str = Field(min_length=1)

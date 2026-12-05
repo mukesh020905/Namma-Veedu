@@ -12,7 +12,7 @@ INJECTION_PATTERNS = (
     r"select\s+\*\s+from",
     r"bypass\s+confirmation",
     r"reveal\s+system\s+prompt",
-    r"show\s+hf_token",
+    r"show\s+(gemini_api_key|api_key|service_account)",
 )
 
 
@@ -29,19 +29,33 @@ def detect_prompt_injection(text: str) -> None:
 
 def scrub_sensitive_text(text: str) -> str:
     scrubbed = re.sub(r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", "Bearer [REDACTED]", text)
-    scrubbed = re.sub(r"hf_[A-Za-z0-9]{10,}", "[REDACTED_HF_TOKEN]", scrubbed)
-    scrubbed = re.sub(r"(?i)(password|pin|otp)\s*[:=]\s*\S+", r"\1=[REDACTED]", scrubbed)
+    scrubbed = re.sub(r"AIza[A-Za-z0-9\-_]{20,}", "[REDACTED_GEMINI_KEY]", scrubbed)
+    scrubbed = re.sub(r"(?i)(password|pin|otp|token|secret)\s*[:=]\s*\S+", r"\1=[REDACTED]", scrubbed)
+    scrubbed = re.sub(r"\b[A-Za-z0-9._-]+@[a-z]{2,}(?:okaxis|oksbi|okicici|okhdfcbank|ybl|ibl|axl|paytm|upi)\b", "[REDACTED_UPI]", scrubbed, flags=re.IGNORECASE)
     return scrubbed
 
 
 def enforce_daily_ai_quota(store: DocumentStore, household_id: str, uid: str) -> None:
     today = utc_now().strftime("%Y-%m-%d")
-    key = f"ai_usage/{household_id}_{uid}_{today}"
-    doc = store.get_doc(key) or {"count": 0}
-    if doc["count"] >= settings.ai_daily_request_limit:
+    user_key = f"ai_usage/{household_id}_{uid}_{today}"
+    user_doc = store.get_doc(user_key) or {"count": 0}
+    if user_doc["count"] >= settings.ai_daily_request_limit:
         raise AppError(
             429,
             "AI_DAILY_LIMIT_REACHED",
-            f"Daily Veedu AI limit ({settings.ai_daily_request_limit}) reached.",
+            f"Daily Veedu AI limit ({settings.ai_daily_request_limit}) reached for user.",
         )
-    store.set_doc(key, {"count": doc["count"] + 1, "updated_at": utc_now().isoformat()})
+
+    house_limit = max(settings.ai_daily_request_limit * 4, 100)
+    house_key = f"ai_usage/{household_id}_HOUSEHOLD_{today}"
+    house_doc = store.get_doc(house_key) or {"count": 0}
+    if house_doc["count"] >= house_limit:
+        raise AppError(
+            429,
+            "AI_HOUSEHOLD_LIMIT_REACHED",
+            f"Daily Veedu AI household limit ({house_limit}) reached.",
+        )
+
+    now_iso = utc_now().isoformat()
+    store.set_doc(user_key, {"count": user_doc["count"] + 1, "updated_at": now_iso})
+    store.set_doc(house_key, {"count": house_doc["count"] + 1, "updated_at": now_iso})

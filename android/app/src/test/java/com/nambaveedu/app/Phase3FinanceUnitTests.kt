@@ -41,7 +41,7 @@ class Phase3FinanceUnitTests {
 
     @Test
     fun `moneyViewModel upi settlement stays pending until confirmed and bills prevent duplicates`() {
-        val vm = MoneyViewModel()
+        val vm = MoneyViewModel(null)
         assertTrue(vm.addExpense("Water Can", "120", "Water", SplitModeUi.EQUAL))
         vm.initiateUpiSettlement("m2", 10000L)
         val st = vm.uiState.value.settlements.first()

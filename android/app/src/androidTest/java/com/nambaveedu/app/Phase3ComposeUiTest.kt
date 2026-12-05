@@ -15,7 +15,7 @@ class Phase3ComposeUiTest {
 
     @Test
     fun moneyScreen_displaysSettlementsBillsAndExpenses() {
-        val vm = MoneyViewModel()
+        val vm = MoneyViewModel(null)
         composeRule.setContent {
             NambaVeeduTheme(darkTheme = true) {
                 MoneyScreen(

@@ -1,5 +1,6 @@
 package com.nambaveedu.app.data.remote
 
+import com.nambaveedu.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -26,7 +27,7 @@ data class MemberDto(
  * Lightweight HTTP client for FastAPI (/api/v1) using JDK HttpURLConnection.
  * Sends Firebase ID Token in Authorization: Bearer <token> and X-Household-Id.
  */
-class NambaApiClient(private val baseUrl: String = "http://10.0.2.2:8000") {
+class NambaApiClient(private val baseUrl: String = BuildConfig.API_BASE_URL) {
 
     suspend fun requestJson(
         method: String,
@@ -37,7 +38,9 @@ class NambaApiClient(private val baseUrl: String = "http://10.0.2.2:8000") {
         idempotencyKey: String? = null
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         try {
-            val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+            val cleanBase = baseUrl.trimEnd('/')
+            val cleanPath = if (path.startsWith("/")) path else "/$path"
+            val conn = (URL("$cleanBase$cleanPath").openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 8_000
                 readTimeout = 12_000

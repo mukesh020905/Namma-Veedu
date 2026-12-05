@@ -1,11 +1,15 @@
 package com.nambaveedu.app.ui.ai
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nambaveedu.app.data.repository.FirebasePhase2Repository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.UUID
 import javax.inject.Inject
 
@@ -26,6 +30,11 @@ data class AiMessageUi(
 
 data class VeeduAiUiState(
     val isAiAvailable: Boolean = true,
+    val isLiveMode: Boolean = false,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val lastFailedPrompt: String? = null,
+    val selectedVoiceLang: String = "en-IN",
     val messages: List<AiMessageUi> = listOf(
         AiMessageUi(
             id = "welcome",
@@ -42,15 +51,159 @@ data class VeeduAiUiState(
 )
 
 @HiltViewModel
-class VeeduAiViewModel @Inject constructor() : ViewModel() {
+class VeeduAiViewModel @Inject constructor(
+    private val firebaseRepo: FirebasePhase2Repository?
+) : ViewModel() {
     private val _uiState = MutableStateFlow(VeeduAiUiState())
     val uiState: StateFlow<VeeduAiUiState> = _uiState.asStateFlow()
+    private var liveModeActive: Boolean = false
+    private var activeHouseholdId: String? = null
+    private var activeConversationId: String? = null
+
+    fun enableDemoMode() {
+        liveModeActive = false
+        activeHouseholdId = null
+        activeConversationId = null
+        _uiState.value = VeeduAiUiState()
+    }
+
+    fun enableLiveMode(householdId: String? = null) {
+        liveModeActive = true
+        activeHouseholdId = householdId
+        activeConversationId = null
+        _uiState.value = VeeduAiUiState(
+            isLiveMode = true,
+            messages = listOf(
+                AiMessageUi(
+                    id = "welcome_live",
+                    isUser = false,
+                    text = "Veedu AI (Google Gemini) ready. Ask in English, தமிழ், or Tanglish."
+                )
+            )
+        )
+        checkLiveStatus()
+    }
+
+    private fun checkLiveStatus() {
+        val repo = firebaseRepo ?: return
+        viewModelScope.launch {
+            val tok = repo.getFreshIdToken().getOrNull() ?: return@launch
+            val statusRes = repo.api.requestJson("GET", "/api/v1/ai/status", tok)
+            statusRes.getOrNull()?.optJSONObject("data")?.let { data ->
+                val enabled = data.optBoolean("ai_enabled", true)
+                val configured = data.optBoolean("configured", false)
+                _uiState.update {
+                    it.copy(
+                        isAiAvailable = enabled && configured,
+                        errorMessage = if (!configured) {
+                            "Gemini API key not configured on backend. Create a free key at https://aistudio.google.com/apikey"
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+
+    fun setVoiceLanguage(langTag: String) {
+        _uiState.update { it.copy(selectedVoiceLang = langTag) }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null, lastFailedPrompt = null) }
+    }
+
+    fun retryLastPrompt() {
+        val prompt = _uiState.value.lastFailedPrompt ?: return
+        clearError()
+        sendPrompt(prompt)
+    }
 
     fun sendPrompt(prompt: String) {
         val trimmed = prompt.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || _uiState.value.isLoading) return
 
         val userMsg = AiMessageUi(UUID.randomUUID().toString(), isUser = true, text = trimmed)
+
+        if (liveModeActive) {
+            val repo = firebaseRepo ?: return
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    errorMessage = null,
+                    lastFailedPrompt = null,
+                    messages = it.messages + userMsg
+                )
+            }
+            viewModelScope.launch {
+                val tok = repo.getFreshIdToken().getOrElse { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "Auth error: ${err.message}",
+                            lastFailedPrompt = trimmed
+                        )
+                    }
+                    return@launch
+                }
+                val hid = activeHouseholdId ?: run {
+                    val hRes = repo.api.requestJson("GET", "/api/v1/households", tok)
+                    val arr = hRes.getOrNull()?.optJSONArray("data")
+                    if (arr != null && arr.length() > 0) arr.getJSONObject(0).getString("id") else null
+                }
+                if (hid == null) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "Create or join a household first in Squad -> House.",
+                            lastFailedPrompt = trimmed
+                        )
+                    }
+                    return@launch
+                }
+                activeHouseholdId = hid
+                val body = JSONObject().apply {
+                    put("message", trimmed)
+                    if (activeConversationId != null) put("conversation_id", activeConversationId)
+                }
+                val res = repo.api.postJson("/api/v1/ai/chat", tok, body, householdId = hid)
+                res.fold(
+                    onSuccess = { json ->
+                        val data = json.optJSONObject("data") ?: JSONObject()
+                        activeConversationId = data.optString("conversation_id").takeIf { it.isNotBlank() }
+                        val previewObj = data.optJSONObject("action_preview")
+                        val preview = if (previewObj != null) {
+                            AiActionPreviewUi(
+                                actionId = previewObj.optString("action_id"),
+                                toolName = previewObj.optString("tool_name"),
+                                summary = previewObj.optString("preview_summary"),
+                                status = previewObj.optString("status", "PENDING")
+                            )
+                        } else null
+                        val replyMsg = AiMessageUi(
+                            id = UUID.randomUUID().toString(),
+                            isUser = false,
+                            text = data.optString("reply", "Done."),
+                            languageDetected = data.optString("language_detected", "en"),
+                            actionPreview = preview
+                        )
+                        _uiState.update {
+                            it.copy(isLoading = false, messages = it.messages + replyMsg)
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = "Veedu AI error: ${err.message}",
+                                lastFailedPrompt = trimmed
+                            )
+                        }
+                    }
+                )
+            }
+            return
+        }
+
         val lower = trimmed.lowercase()
 
         if (!_uiState.value.isAiAvailable) {
@@ -105,6 +258,34 @@ class VeeduAiViewModel @Inject constructor() : ViewModel() {
     }
 
     fun confirmAction(actionId: String) {
+        if (liveModeActive) {
+            val repo = firebaseRepo ?: return
+            val hid = activeHouseholdId ?: return
+            viewModelScope.launch {
+                val tok = repo.getFreshIdToken().getOrElse { err ->
+                    _uiState.update { it.copy(errorMessage = "Auth error: ${err.message}") }
+                    return@launch
+                }
+                val res = repo.api.postJson("/api/v1/ai/actions/$actionId/confirm", tok, JSONObject(), householdId = hid)
+                res.fold(
+                    onSuccess = {
+                        _uiState.update { state ->
+                            state.copy(
+                                messages = state.messages.map { m ->
+                                    if (m.actionPreview?.actionId == actionId) {
+                                        m.copy(actionPreview = m.actionPreview.copy(status = "EXECUTED"))
+                                    } else m
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(errorMessage = "Confirm failed: ${err.message}") }
+                    }
+                )
+            }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 messages = state.messages.map { m ->
@@ -117,6 +298,34 @@ class VeeduAiViewModel @Inject constructor() : ViewModel() {
     }
 
     fun rejectAction(actionId: String) {
+        if (liveModeActive) {
+            val repo = firebaseRepo ?: return
+            val hid = activeHouseholdId ?: return
+            viewModelScope.launch {
+                val tok = repo.getFreshIdToken().getOrElse { err ->
+                    _uiState.update { it.copy(errorMessage = "Auth error: ${err.message}") }
+                    return@launch
+                }
+                val res = repo.api.postJson("/api/v1/ai/actions/$actionId/reject", tok, JSONObject(), householdId = hid)
+                res.fold(
+                    onSuccess = {
+                        _uiState.update { state ->
+                            state.copy(
+                                messages = state.messages.map { m ->
+                                    if (m.actionPreview?.actionId == actionId) {
+                                        m.copy(actionPreview = m.actionPreview.copy(status = "REJECTED"))
+                                    } else m
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(errorMessage = "Cancel failed: ${err.message}") }
+                    }
+                )
+            }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 messages = state.messages.map { m ->

@@ -15,12 +15,17 @@ class MockAiProvider:
     def __init__(self, fail: bool = False) -> None:
         self.fail = fail
         self.seen_prompts: list[str] = []
+        self.next_reply: str | None = None
 
-    def chat_completion(self, messages: list[dict[str, str]], max_tokens: int = 1024, timeout: int = 120) -> str:
+    def chat_completion(self, messages: list[dict[str, str]], max_tokens: int = 512, timeout: int = 60) -> str:
         if self.fail:
-            raise AppError(503, "AI_UNAVAILABLE", "Hugging Face service unreachable.")
+            raise AppError(503, "AI_UNAVAILABLE", "Gemini service unreachable.")
         user_msg = messages[-1]["content"]
         self.seen_prompts.append(user_msg)
+        if self.next_reply is not None:
+            reply = self.next_reply
+            self.next_reply = None
+            return reply
         lower = user_msg.lower()
         if "500" in lower and "groceries" in lower:
             return json.dumps({
@@ -95,9 +100,9 @@ def test_prompt_injection_pii_scrubbing_and_unauthorized_household_blocked():
     assert out.status_code == 403
 
     # PII/secrets scrubbed before provider call
-    client.post("/api/v1/ai/chat", headers=h1, json={"message": "My password=secret123 and hf_abcdefghijklm"})
+    client.post("/api/v1/ai/chat", headers=h1, json={"message": "My password=secret123 and AIzaSyDummyGeminiKeyForTest123456"})
     assert "secret123" not in provider.seen_prompts[-1]
-    assert "hf_abcdefghijklm" not in provider.seen_prompts[-1]
+    assert "AIzaSyDummyGeminiKeyForTest123456" not in provider.seen_prompts[-1]
 
 
 def test_ac014_ai_service_failure_and_daily_quota_limit(monkeypatch):
@@ -112,6 +117,52 @@ def test_ac014_ai_service_failure_and_daily_quota_limit(monkeypatch):
         json={"title": "Manual Milk", "category": "Groceries", "paid_by_uid": "uid-1", "amount_paise": 5000, "split_mode": "EQUAL"},
     )
     assert exp.status_code == 200
+
+
+def test_gemini_status_missing_key_paid_model_guard_and_receipt_parse(monkeypatch):
+    from app.ai.providers import GeminiAiProvider
+    from app.core.config import settings
+    from app.core.errors import AppError
+    import pytest
+
+    client, _, provider, hid = setup_ai_app()
+    h1 = {"Authorization": "Bearer tok-1", "X-Household-Id": hid}
+
+    st = client.get("/api/v1/ai/status")
+    assert st.status_code == 200
+    assert st.json()["data"]["provider"] == "gemini"
+    assert st.json()["data"]["allow_paid_fallback"] is False
+    assert "gemini_api_key" not in st.json()["data"]
+
+    with pytest.raises(AppError) as missing_exc:
+        GeminiAiProvider(api_key="", model="gemini-3.1-flash-lite")
+    assert missing_exc.value.detail["error"]["code"] == "AI_NOT_CONFIGURED"
+
+    with pytest.raises(AppError) as paid_exc:
+        GeminiAiProvider(api_key="dummy-key", model="gemini-2.5-pro")
+    assert paid_exc.value.detail["error"]["code"] == "AI_MODEL_NOT_APPROVED"
+
+    # Explicit preview + cancel flow
+    prev = client.post(
+        "/api/v1/ai/actions/preview",
+        headers=h1,
+        json={"tool_name": "add_grocery_item", "parameters": {"name": "Tomato", "quantity": 1, "unit": "kg"}},
+    )
+    assert prev.status_code == 200
+    aid = prev.json()["data"]["action_id"]
+    can = client.post("/api/v1/ai/actions/cancel", headers=h1, json={"action_id": aid})
+    assert can.status_code == 200 and can.json()["data"]["status"] == "REJECTED"
+
+    # Receipt OCR text parse via mocked provider
+    provider.next_reply = (
+        '{"merchant_name":"D-Mart","receipt_date":"2026-12-05","total_paise":50000,'
+        '"tax_paise":2500,"suggested_category":"Groceries",'
+        '"line_items":[{"name":"Rice","quantity":1,"price_paise":30000}]}'
+    )
+    rec = client.post("/api/v1/ai/receipt/parse", headers=h1, json={"ocr_text": "D-Mart Rice 300 Total 500"})
+    assert rec.status_code == 200
+    assert rec.json()["data"]["merchant_name"] == "D-Mart"
+    assert len(rec.json()["data"]["warnings"]) == 1
 
     # Daily quota enforcement (429)
     client_ok, _, _, hid_ok = setup_ai_app(fail=False)

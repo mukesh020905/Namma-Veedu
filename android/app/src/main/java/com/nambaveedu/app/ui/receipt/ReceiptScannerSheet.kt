@@ -1,13 +1,20 @@
 package com.nambaveedu.app.ui.receipt
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.nambaveedu.app.data.model.formatRupeesFromPaise
 import com.nambaveedu.app.ui.components.NambaCard
 import com.nambaveedu.app.ui.theme.NambaTheme
@@ -18,25 +25,63 @@ fun ReceiptScannerBottomSheet(
     state: ReceiptScanUiState,
     onDismiss: () -> Unit,
     onLoadSample: (Boolean) -> Unit,
+    onProcessOcrText: (String) -> Unit = {},
     onMerchantChange: (String) -> Unit,
     onTotalChange: (String) -> Unit,
     onConfirm: () -> Boolean
 ) {
     val colors = NambaTheme.colors
+    val context = LocalContext.current
+    val recognizer = remember { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    var ocrError by remember { mutableStateOf<String?>(null) }
+
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
-        if (bmp != null) onLoadSample(false)
+        if (bmp != null) {
+            ocrError = null
+            recognizer.process(InputImage.fromBitmap(bmp, 0))
+                .addOnSuccessListener { result -> onProcessOcrText(result.text) }
+                .addOnFailureListener { e -> ocrError = "On-device OCR failed: ${e.message}" }
+        }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) cameraLauncher.launch(null)
+        else ocrError = "Camera permission is required to capture receipts."
     }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) onLoadSample(false)
+        if (uri != null) {
+            ocrError = null
+            runCatching { InputImage.fromFilePath(context, uri) }
+                .onSuccess { img ->
+                    recognizer.process(img)
+                        .addOnSuccessListener { result -> onProcessOcrText(result.text) }
+                        .addOnFailureListener { e -> ocrError = "On-device OCR failed: ${e.message}" }
+                }
+                .onFailureListenerSafe { ocrError = "Could not load selected image." }
+        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.backgroundSecondary) {
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("AI Receipt Scanner (Qwen-VL)", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+            Text("Receipt Scanner (On-device OCR + Gemini)", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+            Text(
+                "ML Kit extracts text on-device (Latin script); only scrubbed text is sent to Gemini for parsing.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { cameraLauncher.launch(null) }) { Text("Camera") }
+                Button(onClick = {
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (granted) cameraLauncher.launch(null) else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }) { Text("Camera") }
                 OutlinedButton(onClick = { galleryLauncher.launch("image/*") }) { Text("Gallery") }
-                OutlinedButton(onClick = { onLoadSample(true) }) { Text("Test Mismatch") }
+                OutlinedButton(onClick = { onLoadSample(true) }) { Text("Sample") }
+            }
+
+            if (ocrError != null) {
+                Text(ocrError!!, color = colors.error, style = MaterialTheme.typography.bodySmall)
+            }
+            if (state.isParsing) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
             if (state.hasImage) {
@@ -86,4 +131,9 @@ fun ReceiptScannerBottomSheet(
             Spacer(modifier = Modifier.height(12.dp))
         }
     }
+}
+
+private inline fun <T> Result<T>.onFailureListenerSafe(block: (Throwable) -> Unit): Result<T> {
+    exceptionOrNull()?.let(block)
+    return this
 }

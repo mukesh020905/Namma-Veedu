@@ -126,7 +126,7 @@ fun MoneyScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "${state.memberNames[st.payerId]} -> ${state.memberNames[st.receiverId]} (${formatRupeesFromPaise(st.amountPaise)})",
+                                    "${state.memberNames[st.payerId] ?: st.payerId} -> ${state.memberNames[st.receiverId] ?: st.receiverId} (${formatRupeesFromPaise(st.amountPaise)})",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textPrimary
                                 )
@@ -193,7 +193,7 @@ fun MoneyScreen(
                                     color = if (exp.isReversed) colors.textSecondary else colors.textPrimary
                                 )
                                 Text(
-                                    "${exp.category} • ${exp.splitMode.label} • Paid by ${state.memberNames[exp.paidById]}",
+                                    "${exp.category} • ${exp.splitMode.label} • Paid by ${state.memberNames[exp.paidById] ?: exp.paidById}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSecondary
                                 )
@@ -224,6 +224,11 @@ fun MoneyScreen(
         var amount by remember { mutableStateOf("") }
         var category by remember { mutableStateOf("Groceries") }
         var splitMode by remember { mutableStateOf(SplitModeUi.EQUAL) }
+        val customSplits = remember(state.memberNames) {
+            mutableStateMapOf<String, String>().apply {
+                state.memberNames.keys.forEach { put(it, "") }
+            }
+        }
 
         ModalBottomSheet(
             onDismissRequest = { showAddSheet = false },
@@ -263,9 +268,20 @@ fun MoneyScreen(
                         )
                     }
                 }
+                if (splitMode == SplitModeUi.CUSTOM) {
+                    state.memberNames.forEach { (uid, name) ->
+                        OutlinedTextField(
+                            value = customSplits[uid] ?: "",
+                            onValueChange = { customSplits[uid] = it },
+                            label = { Text("$name share (₹)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
                 Button(
                     onClick = {
-                        if (onAddExpense(title, amount, category, splitMode, emptyMap())) {
+                        if (onAddExpense(title, amount, category, splitMode, customSplits.toMap())) {
                             showAddSheet = false
                         }
                     },

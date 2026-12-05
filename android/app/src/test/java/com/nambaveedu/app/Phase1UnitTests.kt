@@ -20,7 +20,7 @@ class Phase1UnitTests {
 
     @Test
     fun `authViewModel rejects invalid credentials and accepts demo login`() {
-        val vm = AuthViewModel()
+        val vm = AuthViewModel(null)
         vm.onEmailChange("invalid-email")
         vm.onPasswordChange("123")
         assertFalse(vm.login())
@@ -36,7 +36,7 @@ class Phase1UnitTests {
 
     @Test
     fun `dashboardViewModel loads demo data and toggles task and dinner`() {
-        val vm = DashboardViewModel(DemoHouseholdRepository())
+        val vm = DashboardViewModel(DemoHouseholdRepository(), null)
         val initial = vm.uiState.value
         assertTrue(initial.isDemoData)
         assertTrue(initial.userDinnerAttending)

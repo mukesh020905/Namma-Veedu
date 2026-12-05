@@ -9,7 +9,7 @@ class Phase2UnitTests {
 
     @Test
     fun `householdViewModel creates household, generates invite code, and approves pending member`() {
-        val vm = HouseholdViewModel()
+        val vm = HouseholdViewModel(null)
         assertEquals(SyncStatus.DEMO_ONLY, vm.uiState.value.syncStatus)
 
         vm.generateInviteCode()
@@ -26,7 +26,7 @@ class Phase2UnitTests {
 
     @Test
     fun `householdViewModel toggles google drive link state`() {
-        val vm = HouseholdViewModel()
+        val vm = HouseholdViewModel(null)
         assertFalse(vm.uiState.value.driveLinked)
         vm.toggleDriveLinkDemo()
         assertTrue(vm.uiState.value.driveLinked)

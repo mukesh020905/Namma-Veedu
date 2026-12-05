@@ -13,6 +13,7 @@ from app.integrations.google_drive import DriveApiTransport, GoogleDriveService
 from app.integrations.telegram_bot import TelegramService, TelegramTransport
 from app.integrations.whatsapp_cloud import WhatsAppService, WhatsAppTransport
 from app.services.analytics_reports_service import AnalyticsReportsService
+from app.services.backup_service import BackupService
 from app.services.chat_service import ChatService, WebSocketConnectionManager
 from app.services.finance_service import FinanceService
 from app.services.household_ops_service import HouseholdOpsService
@@ -62,6 +63,7 @@ def create_app(
 
     household_svc = HouseholdService(store=store)
     drive_svc = GoogleDriveService(store=store, transport=drive_transport)
+    backup_svc = BackupService(store=store, house_svc=household_svc, drive_svc=drive_svc)
     finance_svc = FinanceService(store=store, house_svc=household_svc)
     ops_svc = HouseholdOpsService(store=store, house_svc=household_svc, finance_svc=finance_svc)
     fcm_svc = FcmService(store=store, transport=fcm_transport)
@@ -89,6 +91,7 @@ def create_app(
     app.dependency_overrides[get_token_verifier] = lambda: token_verifier
     app.dependency_overrides[v1_router.get_household_service] = lambda: household_svc
     app.dependency_overrides[v1_router.get_drive_service] = lambda: drive_svc
+    app.dependency_overrides[v1_router.get_backup_service] = lambda: backup_svc
     app.dependency_overrides[finance_router.get_finance_service] = lambda: finance_svc
     app.dependency_overrides[ops_router.get_ops_service] = lambda: ops_svc
     app.dependency_overrides[chat_router.get_chat_service] = lambda: chat_svc

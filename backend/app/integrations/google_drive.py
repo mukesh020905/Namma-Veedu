@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import time
 import uuid
@@ -7,7 +8,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 from app.core.config import settings
-from app.core.errors import bad_request, forbidden, not_found
+from app.core.errors import AppError, bad_request, forbidden, not_found
 from app.core.firebase import DocumentStore, utc_now
 
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -18,6 +19,19 @@ DRIVE_SUBFOLDERS = (
     "Maintenance_Photos",
     "Attachments",
     "Backups",
+)
+EXTENDED_DRIVE_FOLDERS = (
+    "Receipts",
+    "Bills/Rent",
+    "Bills/Electricity",
+    "Bills/Internet",
+    "Reports/Monthly",
+    "Reports/Annual",
+    "Documents",
+    "Backups",
+    "Monthly_Reports",
+    "Maintenance_Photos",
+    "Attachments",
 )
 ALLOWED_MIME_TYPES = {
     "image/jpeg",
@@ -188,6 +202,71 @@ class GoogleDriveService:
         )
         return {"drive_linked": False}
 
+    def get_drive_status(self, uid: str) -> dict[str, Any]:
+        token_doc = self._store.get_doc(f"user_oauth_tokens/{uid}")
+        user_doc = self._store.get_doc(f"users/{uid}") or {}
+        return {
+            "drive_linked": bool(token_doc and user_doc.get("drive_linked", True)),
+            "scope": token_doc.get("scope") if token_doc else None,
+            "root_folder_id": token_doc.get("root_folder_id") if token_doc else None,
+            "updated_at": token_doc.get("updated_at") if token_doc else None,
+            "oauth_configured": bool(settings.google_oauth_client_id),
+        }
+
+    def ensure_household_folder_tree(self, uid: str, household_id: str) -> dict[str, str]:
+        cached = self._store.get_doc(f"households/{household_id}/drive_folders/structure")
+        if cached and cached.get("folders"):
+            return dict(cached["folders"])
+        token_doc = self._store.get_doc(f"user_oauth_tokens/{uid}")
+        if not token_doc:
+            raise forbidden("DRIVE_NOT_LINKED", "Link your Google Drive account via OAuth 2.0 before creating folders.")
+        tok = token_doc["access_token"]
+        root_id = token_doc["root_folder_id"]
+        households_root = self._transport.ensure_folder(tok, "Households", parent_id=root_id)
+        hh_folder = self._transport.ensure_folder(tok, household_id, parent_id=households_root)
+        bills_folder = self._transport.ensure_folder(tok, "Bills", parent_id=hh_folder)
+        reports_folder = self._transport.ensure_folder(tok, "Reports", parent_id=hh_folder)
+        personal_root = self._transport.ensure_folder(tok, "Personal", parent_id=root_id)
+        personal_user = self._transport.ensure_folder(tok, uid, parent_id=personal_root)
+        folders = {
+            "Households": households_root,
+            "HouseholdRoot": hh_folder,
+            "Receipts": self._transport.ensure_folder(tok, "Receipts", parent_id=hh_folder),
+            "Bills/Rent": self._transport.ensure_folder(tok, "Rent", parent_id=bills_folder),
+            "Bills/Electricity": self._transport.ensure_folder(tok, "Electricity", parent_id=bills_folder),
+            "Bills/Internet": self._transport.ensure_folder(tok, "Internet", parent_id=bills_folder),
+            "Reports/Monthly": self._transport.ensure_folder(tok, "Monthly", parent_id=reports_folder),
+            "Reports/Annual": self._transport.ensure_folder(tok, "Annual", parent_id=reports_folder),
+            "Documents": self._transport.ensure_folder(tok, "Documents", parent_id=hh_folder),
+            "Backups": self._transport.ensure_folder(tok, "Backups", parent_id=hh_folder),
+            "Personal": personal_user,
+        }
+        self._store.set_doc(
+            f"households/{household_id}/drive_folders/structure",
+            {"household_id": household_id, "owner_uid": uid, "folders": folders, "updated_at": utc_now().isoformat()},
+        )
+        return folders
+
+    def list_household_files(self, household_id: str, subfolder: str | None = None) -> list[dict[str, Any]]:
+        docs = self._store.query_collection(f"households/{household_id}/receipt_metadata")
+        if subfolder:
+            docs = [d for d in docs if d.get("drive_folder") == subfolder]
+        return sorted(docs, key=lambda d: d.get("created_at", ""), reverse=True)
+
+    def revoke_member_access(self, household_id: str, target_uid: str) -> int:
+        docs = self._store.query_collection(f"households/{household_id}/receipt_metadata")
+        revoked = 0
+        now = utc_now().isoformat()
+        for doc in docs:
+            if doc.get("uploaded_by_uid") == target_uid:
+                self._store.set_doc(
+                    f"households/{household_id}/receipt_metadata/{doc['id']}",
+                    {**doc, "uploader_removed": True, "updated_at": now},
+                    merge=True,
+                )
+                revoked += 1
+        return revoked
+
     def upload_household_file(
         self,
         uid: str,
@@ -197,8 +276,8 @@ class GoogleDriveService:
         mime_type: str,
         content: bytes,
     ) -> dict[str, Any]:
-        if subfolder not in DRIVE_SUBFOLDERS:
-            raise bad_request("INVALID_FOLDER", f"Subfolder must be one of: {', '.join(DRIVE_SUBFOLDERS)}")
+        if subfolder not in EXTENDED_DRIVE_FOLDERS:
+            raise bad_request("INVALID_FOLDER", f"Subfolder must be one of: {', '.join(EXTENDED_DRIVE_FOLDERS)}")
         if mime_type not in ALLOWED_MIME_TYPES:
             raise bad_request("UNSUPPORTED_FILE_TYPE", f"Unsupported MIME type: {mime_type}")
         if not content or len(content) > settings.drive_max_file_size_bytes:
@@ -208,7 +287,17 @@ class GoogleDriveService:
         if not token_doc:
             raise forbidden("DRIVE_NOT_LINKED", "Link your Google Drive account via OAuth 2.0 before uploading.")
 
-        folder_id = token_doc["subfolders"][subfolder]
+        sha256 = hashlib.sha256(content).hexdigest()
+        existing = self._store.query_collection(f"households/{household_id}/receipt_metadata")
+        for item in existing:
+            if item.get("sha256") == sha256 and item.get("drive_folder") == subfolder:
+                return item
+
+        folder_id = token_doc.get("subfolders", {}).get(subfolder)
+        if not folder_id:
+            tree = self.ensure_household_folder_tree(uid, household_id)
+            folder_id = tree.get(subfolder) or tree["Documents"]
+
         last_exc: Exception | None = None
         uploaded: dict[str, Any] | None = None
         for attempt in range(3):
@@ -223,10 +312,13 @@ class GoogleDriveService:
                 break
             except Exception as exc:
                 last_exc = exc
+                msg = str(exc).lower()
+                if "401" in msg or "invalid_grant" in msg or "unauthorized" in msg:
+                    raise AppError(401, "DRIVE_TOKEN_EXPIRED", "Google Drive authorization expired or was revoked. Reconnect Drive.") from exc
                 time.sleep(0.05 * (2**attempt))
 
         if uploaded is None:
-            raise bad_request("DRIVE_UPLOAD_FAILED", f"Upload failed after retries: {last_exc}")
+            raise bad_request("DRIVE_UPLOAD_FAILED", f"Upload failed after retries: {type(last_exc).__name__}")
 
         record_id = str(uuid.uuid4())
         now = utc_now().isoformat()
@@ -235,10 +327,13 @@ class GoogleDriveService:
             "household_id": household_id,
             "uploaded_by_uid": uid,
             "drive_file_id": uploaded["id"],
+            "drive_folder_id": folder_id,
             "drive_folder": subfolder,
             "filename": uploaded.get("name", filename),
             "mime_type": mime_type,
             "file_size_bytes": len(content),
+            "sha256": sha256,
+            "sync_status": "SYNCED",
             "is_public": False,
             "created_at": now,
         }

@@ -116,6 +116,16 @@ service cloud.firestore {
           && resource.data.target_uid == request.auth.uid;
         allow create, delete: if false;
       }
+
+      // Backup metadata & Drive folder structure: writes strictly via FastAPI
+      match /backups/{backupId} {
+        allow read: if isHouseholdAdmin(householdId);
+        allow write: if false;
+      }
+      match /drive_folders/{docId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if false;
+      }
     }
   }
 }
