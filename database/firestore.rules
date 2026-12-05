@@ -27,8 +27,9 @@ service cloud.firestore {
     // User profiles: readable by self; sensitive fields managed via FastAPI
     match /users/{uid} {
       allow read: if isSelf(uid);
-      allow create, update: if isSelf(uid)
-        && !('drive_linked' in request.resource.data && request.resource.data.drive_linked != resource.data.drive_linked);
+      allow create: if isSelf(uid) && (!('drive_linked' in request.resource.data) || request.resource.data.drive_linked == false);
+      allow update: if isSelf(uid)
+        && (!('drive_linked' in request.resource.data) || request.resource.data.drive_linked == resource.data.drive_linked);
       allow delete: if false;
     }
 

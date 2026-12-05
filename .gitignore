@@ -1,6 +1,8 @@
 # Secrets & Credentials (NEVER COMMIT)
 .env
 .env.*
+backend/.env
+backend/secrets/
 !.env.example
 google-services.json
 *firebase-adminsdk*.json

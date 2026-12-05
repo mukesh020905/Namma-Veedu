@@ -8,7 +8,9 @@ class Settings(BaseSettings):
     app_cors_origins: str = "http://localhost:8000,http://10.0.2.2:8000"
 
     # Firebase
+    firebase_enabled: bool = True
     firebase_project_id: str = ""
+    database_provider: str = "firestore"
     google_application_credentials: str = ""
     firestore_emulator_host: str = ""
     firebase_auth_emulator_host: str = ""

@@ -118,6 +118,9 @@ class InMemoryDocumentStore:
                     break
         return results
 
+    def ping(self) -> bool:
+        return True
+
     def run_transaction(self, fn: Callable[[TransactionContext], Any]) -> Any:
         with self._lock:
             tx = _InMemoryTx(self)
@@ -138,15 +141,25 @@ def _matches_filters(doc: dict[str, Any], filters: list[tuple[str, str, Any]]) -
 class FirebaseAdminBackend:
     """Live Firebase Admin SDK wrapper (used when GOOGLE_APPLICATION_CREDENTIALS or emulator is configured)."""
 
-    def __init__(self, project_id: str) -> None:
+    def __init__(self, project_id: str = "", credentials_path: str = "") -> None:
+        import os
         import firebase_admin
-        from firebase_admin import auth as fb_auth, firestore
+        from firebase_admin import auth as fb_auth, credentials, firestore
 
         if not firebase_admin._apps:
             options = {"projectId": project_id} if project_id else None
-            firebase_admin.initialize_app(options=options)
+            if credentials_path and not os.environ.get("FIRESTORE_EMULATOR_HOST"):
+                cred = credentials.Certificate(credentials_path)
+                firebase_admin.initialize_app(credential=cred, options=options)
+            else:
+                firebase_admin.initialize_app(options=options)
         self._auth = fb_auth
         self._db = firestore.client()
+
+    def ping(self) -> bool:
+        # Lightweight read check against Firestore
+        list(self._db.collection("_healthcheck").limit(1).stream())
+        return True
 
     def verify_id_token(self, token: str) -> dict[str, Any]:
         return self._auth.verify_id_token(token)
@@ -179,10 +192,15 @@ class FirebaseAdminBackend:
         for idx, part in enumerate(parts):
             ref = ref.collection(part) if idx % 2 == 0 else ref.document(part)
         if filters:
+            from google.cloud.firestore_v1.base_query import FieldFilter
+
             for field, op, val in filters:
-                ref = ref.where(field, op, val)
+                ref = ref.where(filter=FieldFilter(field, op, val))
         docs = ref.limit(limit).stream()
         return [d.to_dict() for d in docs]
+
+    def ping(self) -> bool:
+        return True
 
     def run_transaction(self, fn: Callable[[TransactionContext], Any]) -> Any:
         from google.cloud import firestore

@@ -43,8 +43,13 @@ def create_app(
     )
 
     if token_verifier is None or store is None:
-        if settings.firebase_project_id or settings.google_application_credentials or settings.firestore_emulator_host:
-            fb = FirebaseAdminBackend(project_id=settings.firebase_project_id)
+        if settings.firebase_enabled and (
+            settings.firebase_project_id or settings.google_application_credentials or settings.firestore_emulator_host
+        ):
+            fb = FirebaseAdminBackend(
+                project_id=settings.firebase_project_id,
+                credentials_path=settings.google_application_credentials,
+            )
             token_verifier = token_verifier or fb
             store = store or fb
         else:
@@ -109,6 +114,15 @@ def create_app(
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "phase": 9, "database": "firestore"}
+        return {"status": "ok", "phase": 9, "database": settings.database_provider}
+
+    @app.get("/ready")
+    def ready():
+        try:
+            ok = store.ping() if hasattr(store, "ping") else True
+            return {"status": "ready" if ok else "degraded", "firebase_enabled": settings.firebase_enabled, "project_id": settings.firebase_project_id}
+        except Exception as exc:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=503, detail={"status": "not_ready", "error": str(exc)}) from exc
 
     return app
