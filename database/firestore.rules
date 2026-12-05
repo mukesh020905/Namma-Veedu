@@ -1,0 +1,120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function householdDoc(householdId) {
+      return get(/databases/$(database)/documents/households/$(householdId));
+    }
+
+    function isHouseholdMember(householdId) {
+      return isAuthenticated()
+        && request.auth.uid in householdDoc(householdId).data.member_uids;
+    }
+
+    function isHouseholdAdmin(householdId) {
+      return isAuthenticated()
+        && request.auth.uid in householdDoc(householdId).data.admin_uids;
+    }
+
+    // User profiles: readable by self; sensitive fields managed via FastAPI
+    match /users/{uid} {
+      allow read: if isSelf(uid);
+      allow create, update: if isSelf(uid)
+        && !('drive_linked' in request.resource.data && request.resource.data.drive_linked != resource.data.drive_linked);
+      allow delete: if false;
+    }
+
+    // Server-only private collections (never directly accessible from Android)
+    match /user_oauth_tokens/{uid} {
+      allow read, write: if false;
+    }
+    match /idempotency_keys/{key} {
+      allow read, write: if false;
+    }
+    match /household_invitations/{code} {
+      allow read, write: if false;
+    }
+
+    // Household root & subcollections
+    match /households/{householdId} {
+      allow read: if isHouseholdMember(householdId);
+      allow write: if false; // Managed via FastAPI Admin SDK for atomic membership/RBAC
+
+      match /household_members/{memberUid} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if false; // Admin approvals & removals via FastAPI
+      }
+
+      // Financial & audit collections: read-only to members, writes strictly via FastAPI
+      match /expenses/{expenseId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if false;
+      }
+      match /expense_splits/{splitId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if false;
+      }
+      match /settlements/{settlementId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if false;
+      }
+      match /recurring_bills/{billId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if false;
+      }
+      match /receipt_metadata/{receiptId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if false;
+      }
+      match /audit_logs/{logId} {
+        allow read: if isHouseholdAdmin(householdId);
+        allow write: if false;
+      }
+
+      // Collaborative non-financial collections: members may read & update their own/shared items
+      match /groceries/{itemId} {
+        allow read, create, update: if isHouseholdMember(householdId);
+        allow delete: if isHouseholdAdmin(householdId);
+      }
+      match /tasks/{taskId} {
+        allow read, create, update: if isHouseholdMember(householdId);
+        allow delete: if isHouseholdAdmin(householdId);
+      }
+      match /attendance/{docId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if isHouseholdMember(householdId) && request.resource.data.uid == request.auth.uid;
+      }
+      match /meal_attendance/{docId} {
+        allow read: if isHouseholdMember(householdId);
+        allow write: if isHouseholdMember(householdId) && request.resource.data.uid == request.auth.uid;
+      }
+
+      // Chat conversations: require conversation membership
+      match /conversations/{convId} {
+        allow read: if isHouseholdMember(householdId)
+          && request.auth.uid in resource.data.member_uids;
+        allow write: if false;
+
+        match /messages/{msgId} {
+          allow read, create: if isHouseholdMember(householdId)
+            && request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)/conversations/$(convId)).data.member_uids;
+          allow update, delete: if false;
+        }
+      }
+
+      match /notifications/{notifId} {
+        allow read, update: if isHouseholdMember(householdId)
+          && resource.data.target_uid == request.auth.uid;
+        allow create, delete: if false;
+      }
+    }
+  }
+}

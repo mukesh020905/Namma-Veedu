@@ -1,0 +1,32 @@
+# Secrets & Credentials (NEVER COMMIT)
+.env
+.env.*
+!.env.example
+google-services.json
+*firebase-adminsdk*.json
+*service-account*.json
+client_secret*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
